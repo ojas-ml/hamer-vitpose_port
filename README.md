@@ -8,6 +8,43 @@ Code repository for the paper:
 
 ![teaser](assets/teaser.jpg)
 
+## This fork: mmcv/mmpose-free ViTPose (`hamer-vitpose_port`)
+
+Upstream HaMeR runs ViTPose through `third-party/ViTPose` (mmpose 0.x), which pins `mmcv==1.3.9`
+and cannot coexist with a modern OpenMMLab stack (e.g. Jetson JetPack 6: torch 2.8 / CUDA 12.6,
+mmcv 2.2.0, mmengine 0.10.7, mmdet 3.3.0, mmpose 1.3.2). In this fork:
+
+- `vitpose_model.py` is a pure PyTorch + OpenCV port of ViTPose+-H (COCO-WholeBody, 133 kps).
+  It loads the same `_DATA/vitpose_ckpts/vitpose+_huge/wholebody.pth`, keeps the same
+  `ViTPoseModel(device).predict_pose(img, [boxes_xyxy_score])` API, and in fp32 reproduces the
+  original mmpose output exactly (0.0 px difference in tests). Nothing imports mmcv/mmpose, so
+  any mmcv/mmpose version can be installed alongside (or none at all).
+- `setup.py` no longer requires `mmcv==1.3.9` / `xtcocotools`; `third-party/ViTPose` is not needed.
+- Headless-friendly: `hamer.utils` imports pyrender renderers lazily, `HAMER(..., init_renderer=False)`
+  needs no EGL/GL, and MANO (chumpy pickles) loads on numpy>=1.24.
+- `hamer_yolo_video_inference_time.py`: batch video -> per-video `.pt` export
+  (HaMeR + detectron2 body detector + this ViTPose + optional YOLO hand-seg masks, bit-packed).
+  WildHands is optional and only imported with `--wildhands_ckpt`.
+
+Checkpoint lookup for ViTPose: `--vitpose_ckpt`, else `$VITPOSE_CKPT`, else
+`$CACHE_DIR_HAMER/vitpose_ckpts/vitpose+_huge/wholebody.pth`, else `./_DATA/vitpose_ckpts/...`.
+
+```bash
+pip install --no-deps -e .     # torch/torchvision, detectron2, smplx, chumpy, etc. installed separately
+export HAMER_MANO_DIR=/path/to/_DATA/data/mano          # MANO_RIGHT.pkl + mano_mean_params.npz
+python hamer_yolo_video_inference_time.py \
+    --video_dir /data/videos --out_dir /data/output \
+    --hamer_ckpt /path/_DATA/hamer_ckpts/checkpoints/hamer.ckpt \
+    --vitpose_ckpt /path/_DATA/vitpose_ckpts/vitpose+_huge/wholebody.pth \
+    --yolo_ckpt /path/hands.torchscript \
+    --skip_frames 1 --body_detector regnety --render_res 840 --batch_size 8
+# check a result visually:
+python tools/visualize_pt.py --video /data/videos/x.mp4 --pt /data/output/x.pt --out x_vis.mp4
+```
+
+Extra flags: `--vitpose_device cpu` (save GPU memory), `--vitpose_fp16` (faster, but low-confidence
+keypoints shift vs fp32; off by default), `--max_frames N` (debug), `--skip_list file` (skip done videos).
+
 ## News
 
 - [2026/02] Check out our [new work](https://gkarv.github.io/hand-texture-module/) using learned texture priors to improve HaMeR.

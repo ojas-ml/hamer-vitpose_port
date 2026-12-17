@@ -1,6 +1,13 @@
 import torch
 import numpy as np
 import pickle
+
+# The MANO .pkl files are chumpy pickles; chumpy does `from numpy import bool, int, ...`,
+# which numpy>=1.24 removed. Restore the aliases so MANO loads on modern numpy.
+for _name, _alias in (("bool", bool), ("int", int), ("float", float), ("complex", complex),
+                      ("object", object), ("unicode", str), ("str", str)):
+    if _name not in np.__dict__:
+        setattr(np, _name, _alias)
 from typing import Optional
 import smplx
 from smplx.lbs import vertices2joints

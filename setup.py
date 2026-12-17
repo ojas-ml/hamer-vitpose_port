@@ -18,10 +18,9 @@ setup(
         'yacs',
         'detectron2 @ git+https://github.com/facebookresearch/detectron2',
         'chumpy @ git+https://github.com/mattloper/chumpy',
-        'mmcv==1.3.9',
         'timm',
+        # ViTPose is a pure-PyTorch port (vitpose_model.py): no mmcv / mmpose needed.
         'einops',
-        'xtcocotools',
         'pandas',
     ],
     extras_require={

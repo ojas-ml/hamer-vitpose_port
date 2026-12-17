@@ -41,10 +41,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install gdown
 
-# Install third-party dependencies ViTPose:
-COPY third-party/ third-party/
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install -v -e third-party/ViTPose
+# ViTPose no longer needs third-party/ViTPose (mmpose 0.x / mmcv 1.x):
+# vitpose_model.py is a pure-PyTorch port.
 
 # Install project dependencies:
 COPY . .
