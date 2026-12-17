@@ -443,12 +443,16 @@ def run_on_video(
 
                                 kp3d = kp3d_all[n].astype(np.float32).copy()
                                 kp3d[:, 0] *= sign_x
+                                # Left hands are predicted on a horizontally flipped crop: mirror the
+                                # normalized crop x back (about the box center), like kp3d above.
+                                kp2d = kp2d_all[n].astype(np.float32).copy()
+                                kp2d[:, 0] *= sign_x
 
                                 f_present[slot] = True
                                 f_joints_3d[slot] = kp3d
                                 f_glob_rot[slot] = to_rot_matrix_3x3(glob_rot_all[n])
                                 f_joints_2d_img[slot] = patch_kp2d_to_full_image(
-                                    kp2d_all[n],
+                                    kp2d,
                                     box_center_np[n],
                                     float(box_size_np[n]),
                                     args.render_res,
