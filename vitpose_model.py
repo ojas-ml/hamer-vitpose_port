@@ -15,6 +15,8 @@ image pixels.  Hands are ``keypoints[-42:-21]`` (left) and ``keypoints[-21:]``
 """
 from __future__ import annotations
 
+import ctypes
+import gc
 import math
 import os
 from pathlib import Path
@@ -38,6 +40,46 @@ def _default_ckpt() -> str:
     if os.environ.get("CACHE_DIR_HAMER"):
         return os.path.join(os.environ["CACHE_DIR_HAMER"], _DEFAULT_REL)
     return os.path.join(ROOT_DIR, "_DATA", _DEFAULT_REL)
+
+
+# --------------------------------------------------------------------------
+# Host-memory helpers. On Jetson, CPU and GPU share one RAM pool, so every
+# transient CPU copy of the weights competes with the GPU copy.
+# --------------------------------------------------------------------------
+def _libc():
+    try:
+        return ctypes.CDLL("libc.so.6")
+    except OSError:  # not glibc (macOS, Windows, musl)
+        return None
+
+
+def limit_malloc_caching(threshold_bytes: int = 1 << 20) -> None:
+    """Allocate blocks >= threshold with mmap so freeing them returns RAM to the OS at once.
+
+    glibc otherwise raises its mmap threshold after large frees and keeps the freed
+    weight buffers in its heap, where the GPU cannot use them. Call before loading models.
+    """
+    libc = _libc()
+    if libc is not None:
+        libc.mallopt(-3, int(threshold_bytes))  # M_MMAP_THRESHOLD (fixing it also stops the dynamic raise)
+
+
+def release_host_memory() -> None:
+    """Free unreferenced objects and hand freed heap memory back to the OS."""
+    gc.collect()
+    libc = _libc()
+    if libc is not None:
+        libc.malloc_trim(0)
+
+
+def load_checkpoint(path: str, weights_only: bool = True):
+    """torch.load memory-mapped from disk: tensors are read on demand rather than copied
+    into RAM, so unused entries (optimizer state, MoE experts) cost nothing.
+    Falls back to a normal load for legacy (non-zip) checkpoints."""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=weights_only, mmap=True)
+    except (RuntimeError, TypeError):
+        return torch.load(path, map_location="cpu", weights_only=weights_only)
 
 
 # --------------------------------------------------------------------------
@@ -256,18 +298,28 @@ class ViTPoseModel(object):
     def _load_model(self, name: str) -> nn.Module:
         cfg = self.MODEL_DICT[name]
         w, h = cfg["image_size"]
-        model = ViTPoseTopDown(num_keypoints=cfg["num_keypoints"], img_size=(h, w))
         if not Path(self.ckpt_path).is_file():
             raise FileNotFoundError(f"ViTPose checkpoint not found: {self.ckpt_path} (set VITPOSE_CKPT)")
-        ckpt = torch.load(self.ckpt_path, map_location="cpu", weights_only=True)
+        # Low-memory load: the checkpoint is memory-mapped and the model is created
+        # empty directly on the target device in the target dtype, so the weights are
+        # copied once (file -> device). Loading the whole file and building the model
+        # on the CPU first held ~6 GB of host RAM, enough to OOM a 16 GB Jetson.
+        ckpt = load_checkpoint(self.ckpt_path, weights_only=True)
         sd = ckpt.get("state_dict", ckpt)
         # The ViTPose+ checkpoint also carries MoE expert weights (mlp.experts.*);
         # the wholebody ViT config (and mmpose's non-strict load) ignores them.
         sd = {k: v for k, v in sd.items() if ".mlp.experts." not in k}
+        with torch.device("meta"):
+            model = ViTPoseTopDown(num_keypoints=cfg["num_keypoints"], img_size=(h, w))
+        # .to(dtype) only casts floating-point tensors, as before (BN num_batches_tracked stays int)
+        model = model.to(self.dtype).to_empty(device=self.device)
         missing, unexpected = model.load_state_dict(sd, strict=False)
+        # Every parameter and buffer must come from the checkpoint: to_empty leaves them uninitialised
         if missing or unexpected:
             raise RuntimeError(f"ViTPose checkpoint mismatch: missing={missing[:5]} unexpected={unexpected[:5]}")
-        return model.to(self.device, self.dtype).eval()
+        del ckpt, sd
+        release_host_memory()
+        return model.eval()
 
     def set_model(self, name: str) -> None:
         if name != self.model_name:

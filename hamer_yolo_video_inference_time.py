@@ -14,7 +14,7 @@ from hamer.datasets.vitdet_dataset import ViTDetDataset
 WildHandsDataset = None
 
 # mmcv/mmpose-free ViTPose (pure PyTorch port, see vitpose_model.py)
-from vitpose_model import ViTPoseModel
+from vitpose_model import ViTPoseModel, limit_malloc_caching, load_checkpoint, release_host_memory
 
 # detectron2 imports
 import detectron2.data.transforms as T
@@ -597,6 +597,9 @@ def main():
     parser.add_argument("--principal", nargs="+", type=float, default=[-1, -1], help="Camera principal point corresponding to the input image")
     args = parser.parse_args()
 
+    # Before any model is loaded: return freed weight buffers to the OS (shared CPU/GPU RAM on Jetson)
+    limit_malloc_caching()
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
@@ -630,12 +633,16 @@ def main():
             model_cfg.MODEL.BACKBONE.pop("PRETRAINED_WEIGHTS")
         model_cfg.freeze()
 
-        # torch>=2.6 defaults to weights_only=True, which rejects Lightning checkpoints
-        ckpt = torch.load(args.hamer_ckpt, map_location="cpu", weights_only=False)
+        # weights_only=False: torch>=2.6 defaults to True, which rejects Lightning checkpoints.
+        # Memory-mapped, and dropped once copied into the model: keeping the 2.5 GB dict
+        # alive for the whole run wasted RAM that the GPU shares on Jetson.
+        ckpt = load_checkpoint(args.hamer_ckpt, weights_only=False)
         model = HAMER(model_cfg, init_renderer=False)  # no pyrender/EGL needed for .pt export
         model.load_state_dict(ckpt["state_dict"], strict=False)
+        del ckpt
         model = model.to(device)
         model.eval()
+        release_host_memory()
 
     elif args.wildhands_ckpt is not None:
         global WildHandsDataset
